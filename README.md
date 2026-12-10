@@ -6,7 +6,9 @@
 <br/><br/>
 
 **Laravel · Spring Boot · PostgreSQL · Redis · Docker**
+
 <br/>
+
 *Building scalable APIs, payment systems, and exchange platforms. Based in Dhaka, Bangladesh 🇧🇩*
 
 <br/>
@@ -59,15 +61,69 @@ A production-grade crypto-to-crypto exchange platform with live liquidity-provid
 
 📂 [PaymentExchange (Laravel platform) →](https://github.com/Shoaib3375/PaymentExchange)
 
-```text
- Next.js 14  ──►  Laravel 13 API  ──►  Best-Rate Router (PHP Fibers, parallel)
-                       │                    ├─ ChangeNOW   ├─ Changelly
-                       │                    └─ SimpleSwap  └─ FixedFloat
-                       │
-          ┌────────────┼─────────────┐
-     Order Service   SSE Stream   Reconciliation ──► Slack / Sentry alerts
-          │
-   PostgreSQL 16 (1 primary + 2 read replicas)  ·  Redis 7  ·  Laravel Horizon
+#### System architecture
+
+```mermaid
+flowchart LR
+    Client["Next.js 14 client"] --> API["Laravel 13 API<br/>throttle, Sanctum, idempotency"]
+    Admin["Admin / operator"] --> API
+    API --> Svc["Order, Quote, Ledger,<br/>Reconciliation services"]
+    Svc --> Router["Best-rate router<br/>PHP Fibers, parallel"]
+    Router --> Prov["Changelly · ChangeNOW<br/>FixedFloat · SimpleSwap"]
+    Svc --> PG[("PostgreSQL 16<br/>primary + read replicas")]
+    Svc --> Jobs["Horizon queue workers"]
+    Jobs --> Redis[("Redis 7<br/>cache · queues · step-up tokens")]
+    Jobs --> Prov
+    Tatum["Tatum blockchain webhooks"] -- "HMAC-signed" --> API
+    Prov -- "signed webhooks" --> API
+    Svc --> SSE["SSE order stream"] --> Client
+    Sched["Scheduler"] --> Recon["Reconciliation<br/>stuck-swap detection"]
+    Recon --> Alerts["Slack / Sentry alerts"]
+    PG --> Outbox["Transactional outbox"] --> MQ{{"RabbitMQ<br/>agio.events"}}
+```
+
+#### Exchange order flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant API as Laravel API
+    participant DB as PostgreSQL
+    participant W as Horizon workers
+    participant T as Tatum
+    participant P as Liquidity provider
+
+    U->>API: Request quote, accept quote
+    API->>P: Fetch rates (best-rate router)
+    U->>API: POST /orders (idempotency key)
+    API->>DB: TX: order + order_events + outbox_events
+    API-->>U: Deposit address (awaiting_deposit)
+    T->>API: Signed deposit webhook
+    API->>W: ProcessWebhookEvent
+    W->>DB: Confirm deposit, lock row, transition state
+    W->>P: Execute swap, poll status
+    P-->>API: Signed provider webhook
+    W->>P: Verify payout on chain
+    W->>DB: Complete order, ledger legs, outbox event
+    API-->>U: Live status via SSE
+```
+
+#### Where Redis fits
+
+```mermaid
+flowchart TB
+    Req["API request"] --> Idem{"Idempotency middleware"}
+    Idem -- "response cached 24h" --> Replay["Replay cached response"]
+    Idem -- "lock held" --> Conflict["409 in flight"]
+    Idem -- "lock acquired" --> Handler["Run controller"]
+    Handler --> Redis[("Redis")]
+    Redis --- K1["Idempotency locks + responses"]
+    Redis --- K2["Read-through cache<br/>currencies, fee tiers, estimates"]
+    Redis --- K3["Step-up auth tokens (15 min)"]
+    Redis --- K4["HTTP metrics counters"]
+    Redis --- K5["Horizon queues<br/>critical · high · default · low"]
+    K4 --> Prom["Prometheus / Grafana"]
 ```
 
 - **Best-rate routing:** queries 4 providers in parallel with PHP Fibers and picks the highest customer output
@@ -82,22 +138,31 @@ A production-grade crypto-to-crypto exchange platform with live liquidity-provid
 
 `Laravel 13` `PHP 8.4` `Next.js 14` `TypeScript` `PostgreSQL 16` `Redis` `Docker` `Horizon` `Sentry` `SSE` `Tailwind CSS`
 
+📐 [Full architecture diagrams →](PROJECTS_ARCHITECTURE.md)
+
 ---
 
 ### 🕵️ AGIO Intelligent Transaction Investigation — Python Microservice
 
 An independent, read-only Python service that investigates suspicious, failed, delayed, or mismatched transactions in the AGIO PaymentExchange platform. It uses deterministic rules for facts and an optional LLM only to explain findings. Laravel stays the single source of truth for all financial operations.
 
-```text
-Laravel  ──►  Transactional Outbox  ──►  RabbitMQ (agio.events)
-                                              │
-                                  Python Investigation Service
-                       ┌──────────────────────┼───────────────────────┐
-                 Event Consumer       Evidence Collector         Rule Engine
-              (durable inbox,        (read-only Laravel         (26 rules,
-               idempotent)            internal API)              5 analyzers)
-                                              │
-                          agio_investigation DB (separate)  ──►  Admin API (9 endpoints)
+```mermaid
+flowchart LR
+    subgraph PX["PaymentExchange (Laravel)"]
+        OB[("outbox_events")] --> PUB["Outbox publisher"]
+        IAPI["Internal API<br/>read-only GET"]
+    end
+    PUB --> MQ{{"RabbitMQ agio.events"}}
+    MQ --> CONS["Event consumer"]
+    CONS -- "malformed" --> DLQ["Dead-letter queue"]
+    CONS --> INBOX[("Durable inbox<br/>unique event_id")]
+    INBOX --> ORCH["Orchestrator"]
+    ORCH --> EC["Evidence collector<br/>SHA-256 hashed"]
+    EC -- "service token" --> IAPI
+    EC --> RULES["Rule engine<br/>26 rules · 5 analyzers"]
+    RULES --> DB[("Investigation DB<br/>separate PostgreSQL")]
+    RULES -.-> LLM["Optional LLM explainer"] -.-> DB
+    DB --> ADM["Admin API<br/>9 endpoints"]
 ```
 
 - **Event-driven intake:** consumes RabbitMQ events through a durable, idempotent inbox (DB insert before ACK, bounded retries, DLQ)
@@ -108,7 +173,7 @@ Laravel  ──►  Transactional Outbox  ──►  RabbitMQ (agio.events)
 - **Production hardening:** Prometheus metrics, readiness checks, correlation-ID request logging, data retention worker, non-root multi-stage Docker image
 - **Isolation:** its own PostgreSQL database; it never touches Laravel's DB
 
-📂 [agio-investigation →](https://github.com/Shoaib3375/agio-investigation) · [PaymentExchange →](https://github.com/Shoaib3375/PaymentExchange)
+📂 [agio-investigation →](https://github.com/Shoaib3375/agio-investigation) · [PaymentExchange →](https://github.com/Shoaib3375/PaymentExchange) · 📐 [Full architecture diagrams →](PROJECTS_ARCHITECTURE.md)
 
 `Python 3.12` `FastAPI` `SQLAlchemy 2` `Alembic` `RabbitMQ` `aio-pika` `HTTPX` `PostgreSQL` `Prometheus` `Docker` `Pytest`
 
