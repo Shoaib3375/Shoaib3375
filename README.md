@@ -8,7 +8,7 @@
 
 *Building scalable APIs, payment systems, and exchange platforms. Based in Dhaka, Bangladesh 🇧🇩*
 
-○ **Open to full-time roles and freelance projects**
+**Open to full-time roles and freelance projects**
 
 <a href="mailto:mdshoaiburislam@gmail.com">
 <img src="https://img.shields.io/badge/✉%20Hire%20Me-mdshoaiburislam%40gmail.com-00d9ff?style=for-the-badge&logo=gmail&logoColor=white"/>
